@@ -1,5 +1,15 @@
 import re
 
+
+_META_RE = re.compile(r'(?:정답|해설|참고문헌|답)\s*:?', re.M)
+
+
+def _cut_at_meta(block):
+    m = _META_RE.search(block)
+    if not m:
+        return block
+    return block[:m.start()].rstrip()
+
 def split_questions(text):
     """
     2021 exam PDF format:
@@ -31,18 +41,38 @@ def split_questions(text):
     return questions
 
 
+def extract_question_text(block):
+    """Return the problem stem without trailing '정답'/'해설' sections."""
+    return _cut_at_meta(block).strip()
+
+
 def extract_choices(block):
     """
     Extract choices from a question block.
     2021 uses Korean circle markers: ㉮㉯㉰㉱㉲
     """
+    block = _cut_at_meta(block)
     lines = block.splitlines()
+    inline_marker_re = re.compile(r'([㉮-㉲])')
     
     # Find choice markers
     choice_marker_re = re.compile(r'^\s*([㉮-㉲])\s+(.+)')
     
     choices = []
     for ln in lines:
+        if inline_marker_re.search(ln) and len(inline_marker_re.findall(ln)) > 1:
+            parts = inline_marker_re.split(ln)
+            it = iter(parts)
+            lead = next(it, '')
+            for part in it:
+                marker = part
+                text_part = next(it, '')
+                text = re.sub(r'^[\s\.)]+', '', text_part).strip()
+                if text:
+                    choices.append(text)
+                else:
+                    choices.append("(empty)")
+            continue
         m = choice_marker_re.match(ln)
         if m:
             marker = m.group(1)
@@ -59,8 +89,13 @@ def extract_choices(block):
                 choices[-1] = ln.strip()
     
     # Normalize
-    choices = [c.strip() for c in choices if c and c != "(empty)"]
-    if 2 <= len(choices) <= 10:
-        return choices[:6]
-    
+    raw_choices = [c.strip() for c in choices if c is not None]
+    filtered = [c for c in raw_choices if c and c != "(empty)"]
+    if filtered:
+        return filtered[:6]
+
+    marker_only = re.findall(r'[㉮-㉲①-⑤]', block)
+    if marker_only:
+        return [m for m in marker_only]
+
     return []

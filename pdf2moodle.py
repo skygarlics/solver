@@ -9,6 +9,13 @@ import importlib
 from pathlib import Path
 
 
+def _extract_year(stem):
+    match = re.search(r'(19|20)\d{2}', stem)
+    if match:
+        return match.group(0)
+    return stem.split('_')[0]
+
+
 def split_questions(text):
     # Split by lines and locate question numbers like '1.' at line starts
     lines = text.splitlines()
@@ -67,13 +74,26 @@ def extract_choices(block):
     return choice_lines
 
 
-def make_quiz(questions, title="Imported quiz"):
+def make_quiz(questions, title="Imported quiz", question_text_extractor=None, choices_extractor=None, category_name=None):
     quiz = etree.Element('quiz')
+
+    category_name = category_name or title
+    category_question = etree.SubElement(quiz, 'question', type='category')
+    category = etree.SubElement(category_question, 'category')
+    category_text = etree.SubElement(category, 'text')
+    category_text.text = f'$course$/{category_name}'
+
     for num, block in questions:
-        choices = extract_choices(block)
+        if choices_extractor is not None:
+            choices = choices_extractor(block)
+        else:
+            choices = extract_choices(block)
         
         # Remove choice lines from block to get clean question text
-        block_without_choices = _remove_choices_from_block(block)
+        if question_text_extractor is not None:
+            block_without_choices = question_text_extractor(block)
+        else:
+            block_without_choices = _remove_choices_from_block(block)
         
         qtype = 'multichoice' if choices else 'description'
         q = etree.SubElement(quiz, 'question', type=qtype)
@@ -156,7 +176,7 @@ def main():
     if parser is None:
         # try per-file parser by stem (e.g., '2015')
         stem = Path(args.input).stem
-        year = stem.split("_")[0]
+        year = _extract_year(stem)
         
         # Check if this is an explanation file (해설집)
         if '해설' in stem or 'explanation' in stem:
@@ -188,7 +208,15 @@ def main():
     else:
         print("Using built-in default parser (pdf2moodle.py)")
         questions = split_questions(text)
-    quiz = make_quiz(questions, title=pdf.stem)
+    question_text_extractor = getattr(parser, 'extract_question_text', None) if parser else None
+    choices_extractor = getattr(parser, 'extract_choices', None) if parser else None
+    quiz = make_quiz(
+        questions,
+        title=pdf.stem,
+        question_text_extractor=question_text_extractor,
+        choices_extractor=choices_extractor,
+        category_name=_extract_year(pdf.stem),
+    )
     write_xml(quiz, args.output)
     print('Wrote', args.output, 'with', len(questions), 'questions')
 

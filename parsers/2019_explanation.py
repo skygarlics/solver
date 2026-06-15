@@ -1,5 +1,28 @@
 import re
 
+
+def _cut_at_meta(block):
+    matches = []
+    for marker in ('정답', '해설', '참고문헌'):
+        m = re.search(rf'{marker}\s*:?', block)
+        if m:
+            matches.append(m.start())
+    if not matches:
+        return block
+    return block[:min(matches)].rstrip()
+
+
+def extract_question_text(block):
+    """Return only the explanation text from an integrated problem/explanation block."""
+    m = re.search(r'해설\s*:?', block)
+    if not m:
+        return ''
+    text = block[m.end():]
+    ref = re.search(r'참고문헌\s*:?', text)
+    if ref:
+        text = text[:ref.start()]
+    return text.strip()
+
 def split_questions(text):
     """
     2019 explanation PDF format:
@@ -36,6 +59,7 @@ def extract_choices(block):
     Extract choices from an explanation block.
     Format: ㉮ text... ㉯ text... etc.
     """
+    block = _cut_at_meta(block)
     lines = block.splitlines()
     
     # Find choice markers
@@ -48,9 +72,9 @@ def extract_choices(block):
             marker = m.group(1)
             text = m.group(2).strip()
             if text:
-                choices.append(text)
+                choices.append(f'{marker} {text}')
             else:
-                choices.append("(empty)")
+                choices.append(marker)
         elif ln.strip() and choices:
             # Continuation of previous choice
             if choices[-1] != "(empty)":

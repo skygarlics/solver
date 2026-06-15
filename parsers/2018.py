@@ -1,5 +1,16 @@
 import re
 
+
+_META_RE = re.compile(r'(?:정답|해설|참고문헌|답)\s*:?', re.M)
+
+
+def _cut_at_meta(block):
+    m = _META_RE.search(block)
+    if not m:
+        return block
+    return block[:m.start()].rstrip()
+
+
 def split_questions(text):
     """
     2018 problem PDF format:
@@ -33,11 +44,18 @@ def split_questions(text):
     return questions
 
 
+def extract_question_text(block):
+    """Return the problem stem without trailing '정답'/'해설' sections."""
+    return _cut_at_meta(block).strip()
+
+
 def extract_choices(block):
     """
     Extract choices from a problem block.
     Format: ①-⑤ for general type
     """
+    # Remove any trailing meta (정답/해설) that may appear on same page
+    block = _cut_at_meta(block)
     lines = block.splitlines()
     
     # Find choice markers (circled numbers)
@@ -50,6 +68,8 @@ def extract_choices(block):
     current_marker = None
     current_text = []
     
+    # Try to split inline markers if multiple appear on same line
+    inline_marker_re = re.compile(r'([①-⑤㉮-㉲])')
     for ln in lines:
         # Try to find choice marker
         found = False
@@ -66,7 +86,26 @@ def extract_choices(block):
                 current_text = [rest] if rest else []
                 found = True
                 break
-        
+        if not found:
+            # detect inline multiple markers like '㉮ 17 ㉯ 22 ㉰ 27'
+            if inline_marker_re.search(ln) and len(inline_marker_re.findall(ln)) > 1:
+                parts = inline_marker_re.split(ln)
+                # parts like ['', '㉮', ' 17 ', '㉯', ' 22', ...]
+                it = iter(parts)
+                leftover = []
+                # if current_marker exists, append the leading text to it
+                lead = next(it, '')
+                if lead.strip() and current_marker:
+                    current_text.append(lead.strip())
+                for part in it:
+                    marker = part
+                    text_part = next(it, '')
+                    if current_marker and current_text:
+                        choices.append(' '.join(current_text).strip())
+                    current_marker = marker
+                    current_text = [text_part.strip()] if text_part.strip() else []
+                continue
+            
         if not found and current_marker and ln.strip():
             # Continuation of previous choice
             current_text.append(ln.strip())
@@ -76,9 +115,15 @@ def extract_choices(block):
         choices.append(' '.join(current_text).strip())
     
     # Normalize - expect 5 choices
-    choices = [c.strip() for c in choices if c.strip()]
-    if 2 <= len(choices) <= 10:
-        return choices[:5]
-    
+    raw_choices = [c.strip() for c in choices if c is not None]
+    filtered = [c for c in raw_choices if c and c != "(empty)"]
+    if filtered:
+        return filtered[:5]
+
+    # Fallback: if markers exist but no text (image choices), return markers
+    marker_only = re.findall(r'[①-⑤㉮-㉲]', block)
+    if marker_only:
+        return [m for m in marker_only]
+
     return []
 

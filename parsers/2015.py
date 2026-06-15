@@ -76,5 +76,38 @@ def extract_choices(block):
     choices = [c.strip() for c in choices if c and c != "(empty)"]
     if 2 <= len(choices) <= 10:
         return choices[:6]  # Cap at 6 choices
-    
+
+    # If we found fewer than 2 choices from line-based extraction,
+    # attempt to parse inline markers that may be on the same line.
+    inline_re = re.compile(r'([①-⑤㉮-㉲A-Ea-e])\s*([^①-⑤㉮-㉲A-Ea-e]+)')
+    inline = inline_re.findall(block)
+    if inline:
+        choices = []
+        for mark, txt in inline:
+            t = txt.strip()
+            if t:
+                choices.append(f'{mark} {t}')
+            else:
+                choices.append(mark)
+        choices = [c.strip() for c in choices if c]
+        if 2 <= len(choices) <= 10:
+            return choices[:6]
+
+    # Fallback: choices may be inline on a single line like
+    # '㉮ 17 ㉯ 22 ㉰ 27 ㉱ 31 ㉲ 36' — attempt to split by inline markers
+    if not choices:
+        inline_re = re.compile(r'([①-⑤㉮-㉲A-Ea-e])\s*([^①-⑤㉮-㉲A-Ea-e]+)')
+        inline = inline_re.findall(block)
+        if inline:
+            choices = []
+            for mark, txt in inline:
+                t = txt.strip()
+                if t:
+                    choices.append(f'{mark} {t}')
+                else:
+                    choices.append(mark)
+            choices = [c.strip() for c in choices if c]
+            if 2 <= len(choices) <= 10:
+                return choices[:6]
+
     return []

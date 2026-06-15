@@ -16,6 +16,7 @@ from pathlib import Path
 import subprocess
 from lxml import etree
 import csv
+import re
 
 
 def run_pdf2moodle(pdf_path: Path, out_xml: Path, parser: str = None):
@@ -30,8 +31,8 @@ def merge_xml(problem_xml: Path, expl_xml: Path, out_xml: Path, out_csv: Path):
     p_tree = etree.parse(str(problem_xml))
     e_tree = etree.parse(str(expl_xml))
 
-    p_qs = p_tree.findall('.//question')
-    e_qs = e_tree.findall('.//question')
+    p_qs = [q for q in p_tree.findall('.//question') if q.get('type') != 'category']
+    e_qs = [q for q in e_tree.findall('.//question') if q.get('type') != 'category']
 
     n = min(len(p_qs), len(e_qs))
 
@@ -76,6 +77,38 @@ def merge_xml(problem_xml: Path, expl_xml: Path, out_xml: Path, out_csv: Path):
             parts = [p for p in per if p]
             full_expl = '\n\n'.join(parts) if parts else ''
 
+        # sanitize explanation: remove choice lists and explicit '답/정답' markers
+        def _sanitize_expl(txt: str) -> str:
+            if not txt:
+                return txt
+            # capture any '답: ㉮' or '정답: ㉮' patterns for fallback
+            ans_markers = re.findall(r'(?m)\b(?:답|정답)\s*[:：]\s*([㉮-㉲①-⑤])\b', txt)
+            # remove inline '답: ㉮' or '정답: ㉮' patterns
+            txt = re.sub(r'(?m)\b(?:답|정답)\s*[:：]\s*[㉮-㉲①-⑤]\b', '', txt)
+            # remove any lines that start with a choice marker (e.g., '㉮ ' or '① ')
+            txt = re.sub(r'(?m)^\s*[①-⑩㉮-㉲]\s+.*$', '', txt)
+            # remove lines that are just markers
+            txt = re.sub(r'(?m)^\s*[①-⑩㉮-㉲]\s*$', '', txt)
+            # trim excessive blank lines
+            txt = re.sub(r'\n{3,}', '\n\n', txt)
+            cleaned = txt.strip()
+            if not cleaned and ans_markers:
+                # return the first found answer marker as a minimal explanation
+                return f'정답: {ans_markers[0]}'
+            # if cleaned exists, append answer marker info if present
+            if cleaned and ans_markers:
+                return cleaned + '\n\n' + '정답: ' + ', '.join(ans_markers)
+            return cleaned
+
+        full_expl = _sanitize_expl(full_expl)
+        # If explanation became empty, try to extract correct-answer marker from problem questiontext
+        if not full_expl:
+            pq_text_el = qp.find('.//questiontext//text')
+            pq_text = (pq_text_el.text or '') if pq_text_el is not None and pq_text_el.text else ''
+            m = re.search(r'\b(?:답|정답)\s*[:：]\s*([㉮-㉲①-⑤])', pq_text)
+            if m:
+                full_expl = f'정답: {m.group(1)}'
+
         answers = qp.findall('.//answer')
         if answers:
             for j, ans in enumerate(answers):
@@ -103,7 +136,7 @@ def merge_xml(problem_xml: Path, expl_xml: Path, out_xml: Path, out_csv: Path):
     p_tree.write(str(out_xml), encoding='utf-8', xml_declaration=True, pretty_print=True)
 
     rows = []
-    for qi, q in enumerate(p_tree.findall('.//question'), 1):
+    for qi, q in enumerate([q for q in p_tree.findall('.//question') if q.get('type') != 'category'], 1):
         qtext_el = q.find('.//questiontext//text')
         qtext = (qtext_el.text or '').replace('\n', ' ').strip() if qtext_el is not None else ''
         answers = q.findall('.//answer')
@@ -153,8 +186,12 @@ def main():
         expl_xml = out_dir / f'{prob_name}.explanation.moodle.xml'
         expl_parser = f'parsers.{year}_explanation'
 
+    prob_parser = None
+    if prob_pdf.resolve() == expl_input.resolve() or '해설' in prob_name or 'explanation' in prob_name.lower():
+        prob_parser = f'parsers.{year}'
+
     print('Generating problem XML ->', prob_xml.name)
-    run_pdf2moodle(prob_pdf, prob_xml)
+    run_pdf2moodle(prob_pdf, prob_xml, parser=prob_parser)
     print('Generating explanation XML ->', expl_xml.name)
     # pass parser hint when available (pdf2moodle will fall back if parser missing)
     run_pdf2moodle(expl_input, expl_xml, parser=expl_parser)
@@ -163,6 +200,14 @@ def main():
     out_csv = out_dir / f'{year}_merged.answered.csv'
     print('Merging explanation into problem ->', out_xml.name)
     merge_xml(prob_xml, expl_xml, out_xml, out_csv)
+    print('Applying answer key ->', out_xml.name)
+    subprocess.run([
+        sys.executable,
+        str(Path(__file__).resolve().parent / 'apply_answers.py'),
+        str(out_xml),
+        str(expl_input),
+        str(out_xml),
+    ], check=True)
     print('Done. Wrote', out_xml, out_csv)
 
 
